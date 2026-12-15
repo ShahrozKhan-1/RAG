@@ -1,11 +1,11 @@
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 from augmentation import augment_query
 from config import gemini_llm
 from reranker import rerank_chunks
-from retrieval import retrieve
+from retrieval import reciprocal_rank_scores, retrieve
 from system_prompt import RETRIEVAL_SYSTEM_PROMPT
 
 
@@ -88,8 +88,7 @@ def get_rag_result(
     if isinstance(search_queries, str):
         search_queries = [search_queries] if search_queries else [normalized_query]
 
-    retrieved_hits: list[dict] = []
-    seen_chunk_ids: set[str] = set()
+    search_results: list[list[dict]] = []
     retrieval_errors: list[Exception] = []
 
     with ThreadPoolExecutor(max_workers=len(search_queries)) as executor:
@@ -97,18 +96,13 @@ def get_rag_result(
             executor.submit(retrieve, search_query)
             for search_query in search_queries
         ]
-        for future in as_completed(retrieval_futures):
+        for future in retrieval_futures:
             try:
-                for hit in future.result():
-                    chunk_id = hit["id"]
-                    if chunk_id in seen_chunk_ids:
-                        continue
-                    seen_chunk_ids.add(chunk_id)
-                    retrieved_hits.append(hit)
+                search_results.append(future.result())
             except Exception as error:
                 retrieval_errors.append(error)
 
-    if not retrieved_hits:
+    if not any(search_results):
         if retrieval_errors:
             raise RuntimeError(
                 "The document search failed for every generated query."
@@ -117,9 +111,17 @@ def get_rag_result(
             "I couldn't find relevant passages in the indexed documents."
         )
 
-    candidate_hits = retrieved_hits[:_RETRIEVAL_CANDIDATE_LIMIT]
+    hits_by_id = {
+        hit["id"]: hit
+        for results in search_results
+        for hit in results
+    }
+    scores = reciprocal_rank_scores(search_results)
+    candidate_ids = sorted(scores, key=scores.get, reverse=True)[:_RETRIEVAL_CANDIDATE_LIMIT]
+    candidate_hits = [hits_by_id[chunk_id] for chunk_id in candidate_ids]
+    rerank_query = search_queries[1] if conversation_history and len(search_queries) > 1 else normalized_query
     ranked_hits = rerank_chunks(
-        query=normalized_query,
+        query=rerank_query,
         chunks=candidate_hits,
     )
     if not ranked_hits:

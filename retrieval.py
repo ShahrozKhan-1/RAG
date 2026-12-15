@@ -1,50 +1,69 @@
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import math
 import re
-from typing import Any
 
 from config import embedding, vector_store
 
 
-_TOKEN_PATTERN = re.compile(r"[\w]+(?:[.,/%-][\w]+)*", re.UNICODE)
+_TOKEN_PATTERN = re.compile(r"[\w]+(?:[.,/%][\w]+)*", re.UNICODE)
+_NUMBERED_HEADING = re.compile(r"^#+\s*\*{0,2}(\d+(?:\.\d+)+\s+[^\n]+?)\*{0,2}$")
+_MONTH_ABBREVIATIONS = {
+    "january": "jan", "february": "feb", "march": "mar", "april": "apr",
+    "june": "jun", "july": "jul", "august": "aug", "september": "sep",
+    "october": "oct", "november": "nov", "december": "dec",
+}
 
 _BM25_K1 = 1.5
 _BM25_B = 0.3
 _RRF_K = 60
-_DENSE_WEIGHT = 1.0
-_BM25_WEIGHT = 1.0
 _MAX_DENSE_DISTANCE = 1.2
 _PER_TABLE_SIBLING_CAP = 6
 
-_corpus_cache: dict[str, Any] = {
-    "collection_count": None,
-    "corpus": None,
-}
-
-
 def _get_corpus() -> dict:
-    collection_count = vector_store.count()
-    cached_corpus = _corpus_cache["corpus"]
-    if (
-        _corpus_cache["collection_count"] == collection_count
-        and cached_corpus is not None
-    ):
-        return cached_corpus
-
     corpus = vector_store.get(include=["documents", "metadatas"])
-    _corpus_cache["collection_count"] = collection_count
-    _corpus_cache["corpus"] = corpus
+    headings = defaultdict(set)
+    tables = defaultdict(set)
+    page_keys = []
+    for text, metadata in zip(corpus["documents"], corpus["metadatas"]):
+        metadata = metadata or {}
+        source = metadata.get("document_id") or metadata.get("file_path")
+        page = metadata.get("page_start")
+        key = (source, page) if source and page is not None and metadata.get("page_end") == page else None
+        page_keys.append(key)
+        if key is None or not isinstance(text, str):
+            continue
+        tables[key].update(metadata.get("table_ids") or [])
+        if "heading" in (metadata.get("types") or []):
+            match = _NUMBERED_HEADING.fullmatch(text.strip())
+            if match:
+                headings[key].add(match[1])
+
+    # Some table continuations carry only a unit caption. A single numbered
+    # heading on a single-table page can safely identify those fragments.
+    page_titles = {
+        key: next(iter(titles))
+        for key, titles in headings.items()
+        if len(titles) == 1 and len(tables[key]) == 1
+    }
+    documents = list(corpus["documents"])
+    for i, (key, metadata) in enumerate(zip(page_keys, corpus["metadatas"])):
+        title = page_titles.get(key)
+        if title and (metadata or {}).get("table_ids") and isinstance(documents[i], str):
+            if title not in documents[i]:
+                documents[i] = f"{title}\n\n{documents[i]}"
+    corpus["documents"] = documents
     return corpus
 
 
 def _tokenize(text: str) -> list[str]:
-    return _TOKEN_PATTERN.findall(text.casefold())
+    return [_MONTH_ABBREVIATIONS.get(token, token) for token in _TOKEN_PATTERN.findall(text.casefold())]
 
 
 def _is_valid_chunk(hit: dict) -> bool:
     metadata = hit.get("metadata") or {}
-    section_path = " ".join(metadata.get("section_path") or []).lower()
+    section_path = metadata.get("section_path") or []
+    section_path = (section_path if isinstance(section_path, str) else " ".join(section_path)).lower()
     is_excluded_section = (
         "acknowledgement" in section_path or "contents" in section_path
     )
@@ -82,12 +101,13 @@ def _dense_retrieve(
     return hits
 
 
-def _bm25_retrieve(query: str, n_results: int) -> list[dict]:
+def _bm25_retrieve(query: str, n_results: int, corpus: dict | None = None) -> list[dict]:
     query_tokens = _tokenize(query)
     if not query_tokens:
         return []
 
-    corpus = _get_corpus()
+    if corpus is None:
+        corpus = _get_corpus()
     documents = [
         (document_id, text, metadata or {})
         for document_id, text, metadata in zip(
@@ -158,6 +178,7 @@ def _bm25_retrieve(query: str, n_results: int) -> list[dict]:
 def _expand_table_siblings(
     hits: list[dict],
     max_total: int,
+    corpus: dict,
     per_table_cap: int = _PER_TABLE_SIBLING_CAP,
 ) -> list[dict]:
     if not hits:
@@ -171,7 +192,6 @@ def _expand_table_siblings(
     if not table_ids:
         return hits[:max_total]
 
-    corpus = _get_corpus()
     siblings_by_table: dict[str, list[dict]] = {}
     for chunk_id, text, metadata in zip(
         corpus["ids"],
@@ -196,22 +216,23 @@ def _expand_table_siblings(
                 }
             )
 
-    expanded_hits: list[dict] = []
-    seen_chunk_ids: set[str] = set()
+    expanded_hits = hits[:max_total]
+    seen_chunk_ids = {hit["id"] for hit in expanded_hits}
+    expanded_tables = set()
 
     for hit in hits:
-        chunk_id = hit["id"]
-        if chunk_id not in seen_chunk_ids:
-            expanded_hits.append(hit)
-            seen_chunk_ids.add(chunk_id)
-
         for table_id in hit["metadata"].get("table_ids") or []:
+            if table_id in expanded_tables:
+                continue
+            expanded_tables.add(table_id)
             added_siblings = 0
             siblings = sorted(
                 siblings_by_table.get(table_id, []),
                 key=lambda sibling: sibling["id"],
             )
             for sibling in siblings:
+                if len(expanded_hits) >= max_total:
+                    return expanded_hits
                 if added_siblings >= per_table_cap:
                     break
                 if sibling["id"] in seen_chunk_ids:
@@ -221,10 +242,15 @@ def _expand_table_siblings(
                 seen_chunk_ids.add(sibling["id"])
                 added_siblings += 1
 
-        if len(expanded_hits) >= max_total:
-            break
+    return expanded_hits
 
-    return expanded_hits[:max_total]
+
+def reciprocal_rank_scores(rankings: list[list[dict]]) -> dict[str, float]:
+    scores = defaultdict(float)
+    for hits in rankings:
+        for rank, hit in enumerate(hits, start=1):
+            scores[hit["id"]] += 1.0 / (_RRF_K + rank)
+    return dict(scores)
 
 
 def _fuse_ranked_hits(
@@ -233,39 +259,16 @@ def _fuse_ranked_hits(
     limit: int,
 ) -> list[dict]:
     fused_hits: dict[str, dict] = {}
+    scores = reciprocal_rank_scores([dense_hits, bm25_hits])
 
-    for rank, hit in enumerate(dense_hits, start=1):
-        candidate = fused_hits.setdefault(
-            hit["id"],
-            {
-                "id": hit["id"],
-                "text": hit["text"],
-                "metadata": hit["metadata"],
-                "distance": hit["distance"],
-                "bm25_score": 0.0,
-                "hybrid_score": 0.0,
-            },
-        )
-        candidate["hybrid_score"] += _DENSE_WEIGHT * (
-            1.0 / (_RRF_K + rank)
-        )
+    for hit in dense_hits:
+        fused_hits[hit["id"]] = {**hit, "bm25_score": 0.0}
 
-    for rank, hit in enumerate(bm25_hits, start=1):
-        candidate = fused_hits.setdefault(
-            hit["id"],
-            {
-                "id": hit["id"],
-                "text": hit["text"],
-                "metadata": hit["metadata"],
-                "distance": None,
-                "bm25_score": hit["bm25_score"],
-                "hybrid_score": 0.0,
-            },
-        )
+    for hit in bm25_hits:
+        candidate = fused_hits.setdefault(hit["id"], {**hit, "distance": None})
         candidate["bm25_score"] = hit["bm25_score"]
-        candidate["hybrid_score"] += _BM25_WEIGHT * (
-            1.0 / (_RRF_K + rank)
-        )
+    for chunk_id, candidate in fused_hits.items():
+        candidate["hybrid_score"] = scores[chunk_id]
 
     return sorted(
         fused_hits.values(),
@@ -285,6 +288,7 @@ def retrieve(query: str, k: int = 5) -> list[dict]:
         return []
 
     candidate_count = min(collection_size, max(k * 8, 40))
+    corpus = _get_corpus()
     with ThreadPoolExecutor(max_workers=2) as executor:
         dense_future = executor.submit(
             _dense_retrieve,
@@ -295,6 +299,7 @@ def retrieve(query: str, k: int = 5) -> list[dict]:
             _bm25_retrieve,
             query,
             candidate_count,
+            corpus,
         )
 
         dense_hits = [
@@ -309,8 +314,12 @@ def retrieve(query: str, k: int = 5) -> list[dict]:
         ]
 
     top_hits = _fuse_ranked_hits(dense_hits, bm25_hits, k)
+    documents = dict(zip(corpus["ids"], corpus["documents"]))
+    for hit in top_hits:
+        hit["text"] = documents.get(hit["id"]) or hit["text"]
     return _expand_table_siblings(
         top_hits,
         max_total=max(k * 2, 12),
+        corpus=corpus,
         per_table_cap=_PER_TABLE_SIBLING_CAP,
     )

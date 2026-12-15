@@ -48,11 +48,18 @@ def embedding(text: str) -> list[float]:
     return embedding_vector
 
 
-def gemini_llm(query: str, system_prompt: str | None = None):
+def gemini_llm(query: str, system_prompt: str | None = None) -> str:
     messages = []
     if system_prompt is not None:
         messages.append({"role": "system", "content": system_prompt})
     messages.append({"role": "user", "content": query})
 
     response = gemini_chat_model.invoke(input=messages)
-    return response.content[0]["text"]
+    if isinstance(response.content, str):
+        return response.content
+    return "".join(
+        block if isinstance(block, str) else block["text"]
+        for block in response.content
+        if isinstance(block, str)
+        or (block.get("type") == "text" and not block.get("extras", {}).get("thought"))
+    )
