@@ -52,10 +52,27 @@ Place PDF files in `data/`, then run:
 python ingestion.py
 ```
 
-Enter the PDF path when prompted. Ingestion extracts text and HTML tables with
-PyMuPDF4LLM, joins isolated headings with tables, splits oversized chunks,
-generates embeddings, and saves the document text, metadata, and vectors to
-the persistent ChromaDB collection. ChromaDB data is stored in `chroma_db/`.
+Enter the PDF path when prompted. The extraction routes live in `ingestion.py`.
+
+- PyMuPDF reads word coordinates and reconstructs regular numeric grids.
+  A document-specific font repair runs in memory for the included FY25 PDF.
+- PyMuPDF4LLM provides document order, prose, mixed tables and page references.
+  A native grid replaces a single matching HTML table only when its structure
+  passes validation and it retains the standalone numeric cells.
+- RapidOCR runs selectively when the layout parser requests OCR. It uses
+  ONNX Runtime and a 3,000-candidate detection limit. Its first run may
+  download model files.
+
+The `extraction_method` metadata records the chosen route. Ingestion merges
+headings, splits oversized chunks, generates embeddings, and stores text,
+metadata, and vectors in `chroma_db/`.
+
+Chunk and table IDs include a hash of the resolved PDF path. Reingesting
+the same path replaces its indexed content. Moving or renaming a PDF creates
+a separate document. Call `save_to_chroma` with all chunks for each source
+in a single call. It handles batching internally and removes obsolete IDs
+only after all batches succeed. Writes across batches are not transactional.
+To update older indexes, reingest the PDFs from their original paths.
 
 ## Start the Streamlit chatbot
 
@@ -110,4 +127,32 @@ not replace or modify the existing command-line entry point.
 - The answer prompt requests citations. `main.py` supplies numbered
   context markers and source labels derived from retrieved chunks; verify the
   cited passages in the displayed source metadata.
-- No automated test suite is currently included.
+
+## Ingestion tests
+
+Run the following commands from the project root with the virtual environment
+active. The tests use Python's built-in unittest, temporary PDF extracts from
+the included report, and a temporary ChromaDB database. They bypass the live
+configuration and use deterministic test vectors. No API key is needed.
+
+Run the complete suite, including the regression checks for table context,
+chunk sizing, document isolation and reindexing.
+
+```powershell
+python -m unittest -v tests.test_ingestion tests.ingestion_diagnostics
+```
+
+To run only the eight original regression checks, use the following command.
+
+```powershell
+python -m unittest -v tests.ingestion_diagnostics
+```
+
+Run the slower audit to extract all 161 pages and measure chunk sizes,
+header repetition and row preservation. It compares HTML data rows before
+and after splitting. It cannot detect values omitted during PDF extraction
+or verify that every header is semantically complete.
+
+```powershell
+python -m tests.audit_report
+```
