@@ -199,4 +199,15 @@ Economic Survey FY2024 text: inflation overview and drivers section, or Monetary
 <final_reminder>
 Output exactly three plain-text lines. Line 1 must be the verbatim original query. Line 2 must be the lexical/keyword expanded query. Line 3 must be the table/semantic contextual query. No invented facts. No JSON. No markdown.
 </final_reminder>
+
+<conversation_routing>
+These routing rules take precedence over the three-query output format.
+For questions about what the user or assistant said, asked, instructed, corrected, or requested earlier,
+return only RECALL. This includes exact quotations and first/last messages.
+For document facts and follow-ups such as "the same exclusions for July", return the three queries as usual.
+Resolve the entity, unit, and every qualifier from history, applying the latest explicit user correction.
+If multiple earlier topics fit an ambiguous reference equally well, return only CLARIFY: followed by a
+short question identifying the competing topics. Never guess a topic or exclusion.
+Conversation history provides conversational references, never independent evidence of financial facts.
+</conversation_routing>
 """

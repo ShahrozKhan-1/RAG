@@ -1,6 +1,7 @@
 """Exercise the Streamlit chat without live model or index dependencies."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,11 @@ class NoRelevantContextError(Exception):
 
 class ChatUI(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        db_patch = patch("rag.memory.CHAT_DB", Path(directory.name) / "chats.sqlite3")
+        db_patch.start()
+        self.addCleanup(db_patch.stop)
         self.backend = Mock(return_value=SimpleNamespace(
             answer="The June value was 6,844 million US dollars [1].",
             sources=["[1] report.pdf, page 122", "[2] report.pdf, page 122"],
@@ -91,3 +97,31 @@ class ChatUI(unittest.TestCase):
             {"role": "user", "content": "Try another period?"},
         ])
         self.assertEqual(self.app.expander[0].label, "Sources")
+
+    def test_reopened_chat_restores_transcript_and_history(self):
+        self.submit("June excluding zero markup and inter-FIs?")
+        chat_id = self.app.query_params["chat"]
+        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        reopened = AppTest.from_file(str(app_path))
+        reopened.query_params["chat"] = chat_id
+        self.app = reopened.run()
+        self.assertFalse(self.app.exception)
+        self.assertEqual(len(self.app.chat_message), 2)
+        self.submit("Use those same exclusions for July")
+        self.assertEqual(self.backend.call_args.kwargs["chat_history"][0]["content"],
+                         "June excluding zero markup and inter-FIs?")
+
+    def test_reopening_pending_question_does_not_resubmit(self):
+        from rag.memory import ChatStore
+
+        store = ChatStore()
+        chat_id = store.create_chat()
+        store.start_turn(chat_id, "An interrupted question", "pending-turn")
+        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        reopened = AppTest.from_file(str(app_path))
+        reopened.query_params["chat"] = chat_id
+        reopened.run()
+        self.assertFalse(reopened.exception)
+        self.backend.assert_not_called()
+        self.assertEqual(len(reopened.chat_message), 2)
+        self.assertIn("retry", reopened.error[0].value)

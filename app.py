@@ -1,7 +1,9 @@
-from datetime import datetime
 import logging
 from pathlib import Path
 import re
+from uuid import uuid4
+
+from rag.memory import ChatStore
 
 import streamlit as st
 
@@ -26,10 +28,6 @@ def load_styles() -> None:
         f"<style>{stylesheet.read_text(encoding='utf-8')}</style>",
         unsafe_allow_html=True,
     )
-
-
-def current_timestamp() -> str:
-    return datetime.now().astimezone().strftime("%H:%M")
 
 
 def render_assistant_header() -> None:
@@ -91,25 +89,34 @@ def render_welcome() -> None:
 
 
 def conversation_history() -> list[dict[str, str]]:
-    return [
-        {"role": message["role"], "content": message["content"]}
-        for message in st.session_state.messages
-        if not (message.get("is_error") or message.get("no_results"))
-    ]
+    chat_id = st.session_state.get("chat_id")
+    return ChatStore().history(chat_id) if chat_id else []
 
 
 def queue_question() -> None:
     question = st.session_state.chat_prompt.strip()
     if question:
-        st.session_state.pending_question = question
+        st.session_state.pending_question = (question, uuid4().hex)
 
 
 def clear_chat() -> None:
+    st.session_state.chat_id = None
+    st.session_state.saved_chat = None
     st.session_state.messages = []
+    st.query_params.pop("chat", None)
+
+
+def select_chat() -> None:
+    chat_id = st.session_state.saved_chat
+    st.session_state.chat_id = chat_id
+    if chat_id:
+        st.query_params["chat"] = chat_id
+    else:
+        st.query_params.pop("chat", None)
 
 
 def answer_question(question: str, history: list[dict[str, str]]) -> dict:
-    # Render the UI before importing the backend and its model dependencies.
+    # Load retrieval and reranking after rendering the chat.
     from rag.pipeline import NoRelevantContextError, get_rag_result
 
     try:
@@ -121,13 +128,29 @@ def answer_question(question: str, history: list[dict[str, str]]) -> dict:
 
 def main() -> None:
     load_styles()
-    st.session_state.setdefault("messages", [])
-    question = st.session_state.pop("pending_question", "")
+    store = ChatStore()
+    chats = store.list_chats()
+    titles = {chat["id"]: chat["title"] for chat in chats}
+    if "chat_id" not in st.session_state:
+        selected = st.query_params.get("chat")
+        st.session_state.chat_id = selected if selected in titles else None
+    pending = st.session_state.pop("pending_question", None)
+    question = pending[0] if pending else ""
     if question:
         history = conversation_history()
-        st.session_state.messages.append(
-            {"role": "user", "content": question, "timestamp": current_timestamp()}
-        )
+        if not st.session_state.chat_id:
+            st.session_state.chat_id = store.create_chat()
+            st.query_params["chat"] = st.session_state.chat_id
+        if not store.start_turn(st.session_state.chat_id, question, pending[1]):
+            question = ""
+        chats = store.list_chats()
+        titles = {chat["id"]: chat["title"] for chat in chats}
+    st.session_state.messages = store.messages(
+        st.session_state.chat_id, active_turn_id=pending[1] if question else None
+    ) if st.session_state.chat_id else []
+    st.session_state.saved_chat = st.session_state.chat_id
+    st.selectbox("Saved chats", [None, *titles], key="saved_chat", on_change=select_chat,
+                 format_func=lambda key: titles.get(key, "New chat"), disabled=bool(question))
 
     with st.container(key="app-header"):
         header_column, action_column = st.columns([3, 1], vertical_alignment="center")
@@ -165,9 +188,7 @@ def main() -> None:
                         "content": "The document search is temporarily unavailable. Please try again.",
                         "is_error": True,
                     }
-        st.session_state.messages.append(
-            {"role": "assistant", **reply, "timestamp": current_timestamp()}
-        )
+        store.finish_turn(pending[1], reply)
         st.rerun()
 
 

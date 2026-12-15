@@ -32,6 +32,9 @@ def augment_query(
         logger.warning("Query augmentation failed (%s); using the original question", type(error).__name__)
         return [query]
 
+    if augmented_response and (augmented_response.strip() == "RECALL" or augmented_response.strip().startswith("CLARIFY:")):
+        return augmented_response.strip()
+
     if not augmented_response:
         return [query]
 

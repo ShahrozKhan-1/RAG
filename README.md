@@ -83,8 +83,16 @@ streamlit run app.py
 ```
 
 The app opens in a browser. Ask a question in the input at the bottom of the
-page. Your conversation is kept in Streamlit session state for follow-up
-questions; use **New chat** to clear it.
+page. Chats are saved locally in `local_state/chats.sqlite3`. Use **Saved chats** to
+reopen a conversation after a reload or restart. **New chat** starts with empty
+memory and keeps earlier chats in the library. This library is intended for one
+user on a trusted local machine.
+
+The assistant can recall earlier messages directly and carry subjects, units,
+and exclusions into document follow-ups. Long conversations use a cached summary
+plus recent messages within an estimated 4,000-token working budget. Exact recall
+uses the full transcript. Financial answers still require freshly retrieved PDF
+evidence. Pending questions and backend failures remain visible after reopening.
 
 The interface calls the shared RAG functions in `rag/pipeline.py`. It expands the
 question, retrieves candidates with dense and BM25 search, combines their
@@ -146,7 +154,7 @@ Run the complete suite, including the regression checks for table context,
 chunk sizing, document isolation and reindexing.
 
 ```powershell
-python -m unittest -v tests.test_config tests.test_ingestion tests.ingestion_diagnostics tests.test_retrieval_pipeline tests.test_augmentation tests.test_app
+python -m unittest -v tests.test_memory tests.test_config tests.test_ingestion tests.ingestion_diagnostics tests.test_retrieval_pipeline tests.test_augmentation tests.test_app
 ```
 
 To run only the eight original regression checks, use the following command.

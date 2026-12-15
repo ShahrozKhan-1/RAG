@@ -3,3 +3,4 @@ venv
 .env
 chroma_db/
 __pycache__/
+local_state/

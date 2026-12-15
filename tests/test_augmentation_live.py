@@ -11,6 +11,7 @@ context, or the cited answer. The reference values are transcribed from the PDF.
 import os
 import re
 import unittest
+import tempfile
 from html import unescape
 from pathlib import Path
 from unittest.mock import patch
@@ -215,3 +216,73 @@ class AugmentedEvidence(unittest.TestCase):
                                        r"\bdo(?:es)? not (?:contain|report|provide)\b")
         # Even a caveat cannot justify copying SBs rates into the requested row.
         self.assertNotRegex(answer, r"\b(?:11\.94|12\.77|8\.78|8\.61)\b")
+
+    def test_saved_chat_july_follow_up_preserves_both_exclusions(self):
+        from streamlit.testing.v1 import AppTest
+        from rag import memory
+
+        question = (
+            "In Table 6.13 Overall Weighted Average Lending and Deposit Rates, give the June 2025 "
+            "Overall (SBs, MFBs, DFIs) rates for Gross Disbursements, Outstanding Loans, "
+            "Fresh Deposits and Outstanding Deposits, excluding zero markup AND excluding inter-FIs, "
+            "in percent per annum."
+        )
+        app_path = Path(__file__).resolve().parents[1] / "app.py"
+        rewrites = []
+        augment = self.main.augment_query
+
+        def record_augmentation(*args, **kwargs):
+            result = augment(*args, **kwargs)
+            rewrites.append(result)
+            return result
+
+        with tempfile.TemporaryDirectory() as directory,                 patch.object(memory, "CHAT_DB", Path(directory) / "chats.sqlite3"),                 patch.object(self.main, "augment_query", side_effect=record_augmentation),                 patch.object(self.main, "_build_answer_prompt", wraps=self.main._build_answer_prompt) as prompt:
+            app = AppTest.from_file(str(app_path)).run(timeout=180)
+            app.chat_input[0].set_value(question).run(timeout=180)
+            self.assertFalse(app.exception)
+            june_answer = app.session_state.messages[-1]["content"]
+            for value in ("12.10", "13.54", "8.79", "8.73"):
+                self.assertIn(value, june_answer)
+            chat_id = app.query_params["chat"]
+            calls = prompt.call_count
+            reopened = AppTest.from_file(str(app_path))
+            reopened.query_params["chat"] = chat_id
+            reopened.run(timeout=180)
+            self.assertFalse(reopened.exception)
+            self.assertEqual(prompt.call_count, calls)
+            self.assertEqual(len(reopened.chat_message), 2)
+            reopened.chat_input[0].set_value("Use those same exclusions for July 2024.").run(timeout=180)
+            self.assertFalse(reopened.exception)
+            answer = reopened.session_state.messages[-1]["content"]
+            for value in ("19.84", "19.69", "17.12", "17.00"):
+                self.assertIn(value, answer)
+            self.assertIsInstance(rewrites[-1], list)
+            for rewrite in rewrites[-1][1:]:
+                normalized = rewrite.lower().replace("-", " ")
+                self.assertRegex(normalized, r"exclud\w* zero markup")
+                self.assertRegex(normalized, r"exclud\w* inter\s*fi")
+            ranked = prompt.call_args.args[1]
+            supporting = {
+                index for index, hit in enumerate(ranked, 1)
+                if has_evidence(hit, 81, ("jul-24", "overall (sbs, mfbs, dfis)", "19.84", "19.69", "17.12", "17.00"), None)
+            }
+            citations = {int(n) for group in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", answer)
+                         for n in group.split(",")}
+            self.assertTrue(supporting & citations, answer)
+            with patch.object(self.main, "prepare_corpus", side_effect=AssertionError("Recall searched PDFs")):
+                recalled = self.main.get_rag_result(
+                    "What did I ask first? Quote my question exactly.",
+                    memory.ChatStore().history(chat_id),
+                )
+            self.assertIn(question, recalled.answer)
+            self.assertEqual(recalled.sources, [])
+
+            store = memory.ChatStore()
+            store.start_turn(chat_id, "Correction: include inter-FIs now, but continue excluding zero markup.", "correction")
+            with patch.object(self.main, "prepare_corpus", side_effect=AssertionError("Recall searched PDFs")):
+                corrected = self.main.get_rag_result(
+                    "Which inclusions and exclusions did I most recently request?", store.history(chat_id)
+                )
+            self.assertRegex(corrected.answer.lower().replace("-", " "), r"includ\w*.*inter\s*fi")
+            self.assertRegex(corrected.answer.lower(), r"exclud\w*.*zero markup")
+            self.assertEqual(corrected.sources, [])

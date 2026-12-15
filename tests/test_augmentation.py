@@ -122,3 +122,9 @@ class QueryAugmentation(unittest.TestCase):
                 self.assertTrue(hits)
                 self.assertIn("Real Effective Exchange Rate:", hits[0]["text"])
                 self.assertIn("price of a basket of goods", hits[0]["text"])
+
+    def test_recall_and_clarification_routes(self):
+        for response in ("RECALL", "CLARIFY: Lending or reserves?"):
+            with self.subTest(response=response):
+                self.llm.return_value = response
+                self.assertEqual(self.augment("What did I ask first?"), response)
