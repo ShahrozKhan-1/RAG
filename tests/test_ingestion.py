@@ -1,42 +1,21 @@
-"""Exercise ingestion without importing the application's live configuration."""
+"""Exercise ingestion with temporary stores and offline embeddings."""
 
-import importlib.util
 import io
 import re
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from types import ModuleType
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import chromadb
 import pymupdf
-import pymupdf4llm  # Load once outside the temporary sys.modules patch.
+
+from rag import ingestion as ing
 
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "data/reports-annual-aarFY25-Statistical-Supplement-Complete-Statistical-Supplement.pdf"
-
-
-def load_ingestion():
-    # config.py creates a persistent collection and Gemini client at import time.
-    config = ModuleType("config")
-    config.CHROMA_COLLECTION = "ingestion_tests"
-    config.CHROMA_DIR = None
-    config.EMBEDDING_API_URL = None
-    config.EMBEDDING_MODEL_NAME = None
-    config.vector_store = None
-    config.embedding = Mock(side_effect=AssertionError("Unexpected embedding request"))
-    spec = importlib.util.spec_from_file_location("offline_ingestion", ROOT / "ingestion.py")
-    module = importlib.util.module_from_spec(spec)
-    with patch.dict(sys.modules, config=config):
-        spec.loader.exec_module(module)
-    return module
-
-
-ing = load_ingestion()
 
 
 def chunk(text, key="c0", source="a.pdf"):

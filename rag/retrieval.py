@@ -1,9 +1,10 @@
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import math
 import re
 
-from config import embedding, vector_store
+from .config import embedding, get_vector_store
 
 
 _TOKEN_PATTERN = re.compile(r"[\w]+(?:[.,/%][\w]+)*", re.UNICODE)
@@ -20,8 +21,9 @@ _RRF_K = 60
 _MAX_DENSE_DISTANCE = 1.2
 _PER_TABLE_SIBLING_CAP = 6
 
+
 def _get_corpus() -> dict:
-    corpus = vector_store.get(include=["documents", "metadatas"])
+    corpus = get_vector_store().get(include=["documents", "metadatas"])
     headings = defaultdict(set)
     tables = defaultdict(set)
     page_keys = []
@@ -60,6 +62,42 @@ def _tokenize(text: str) -> list[str]:
     return [_MONTH_ABBREVIATIONS.get(token, token) for token in _TOKEN_PATTERN.findall(text.casefold())]
 
 
+@dataclass(frozen=True)
+class PreparedCorpus:
+    corpus: dict
+    documents: list[tuple[str, str, dict]]
+    term_frequencies: list[Counter]
+    document_lengths: list[int]
+    document_frequency: Counter
+    average_document_length: float
+
+
+def prepare_corpus() -> PreparedCorpus:
+    """Load and prepare one read-only search snapshot for a question."""
+    corpus = _get_corpus()
+    documents = [
+        (document_id, text, metadata or {})
+        for document_id, text, metadata in zip(
+            corpus["ids"], corpus["documents"], corpus["metadatas"]
+        )
+        if isinstance(text, str)
+    ]
+    tokens = [_tokenize(text) for _, text, _ in documents]
+    document_frequency = Counter()
+    for document_tokens in tokens:
+        document_frequency.update(set(document_tokens))
+    lengths = [len(document_tokens) for document_tokens in tokens]
+    average_length = sum(lengths) / len(lengths) if lengths else 0
+    return PreparedCorpus(
+        corpus=corpus,
+        documents=documents,
+        term_frequencies=[Counter(document_tokens) for document_tokens in tokens],
+        document_lengths=lengths,
+        document_frequency=document_frequency,
+        average_document_length=average_length or 1,
+    )
+
+
 def _is_valid_chunk(hit: dict) -> bool:
     metadata = hit.get("metadata") or {}
     section_path = metadata.get("section_path") or []
@@ -81,7 +119,7 @@ def _dense_retrieve(
     max_distance: float = _MAX_DENSE_DISTANCE,
 ) -> list[dict]:
     query_embedding = embedding("search_query: " + query)
-    results = vector_store.query(
+    results = get_vector_store().query(
         query_embeddings=query_embedding,
         n_results=n_results,
     )
@@ -101,42 +139,21 @@ def _dense_retrieve(
     return hits
 
 
-def _bm25_retrieve(query: str, n_results: int, corpus: dict | None = None) -> list[dict]:
+def _bm25_retrieve(query: str, n_results: int, prepared: PreparedCorpus | None = None) -> list[dict]:
     query_tokens = _tokenize(query)
     if not query_tokens:
         return []
 
-    if corpus is None:
-        corpus = _get_corpus()
-    documents = [
-        (document_id, text, metadata or {})
-        for document_id, text, metadata in zip(
-            corpus["ids"],
-            corpus["documents"],
-            corpus["metadatas"],
-        )
-        if isinstance(text, str)
-    ]
-    if not documents:
-        return []
-
-    tokenized_documents = [
-        _tokenize(text)
-        for _, text, _ in documents
-    ]
-    document_count = len(tokenized_documents)
-    average_document_length = (
-        sum(map(len, tokenized_documents)) / document_count or 1
-    )
-
-    document_frequency: Counter[str] = Counter()
-    for document_tokens in tokenized_documents:
-        document_frequency.update(set(document_tokens))
+    if prepared is None:
+        prepared = prepare_corpus()
+    document_count = len(prepared.documents)
+    document_frequency = prepared.document_frequency
 
     scored_documents: list[dict] = []
-    for document, document_tokens in zip(documents, tokenized_documents):
+    for document, term_frequency, length in zip(
+        prepared.documents, prepared.term_frequencies, prepared.document_lengths
+    ):
         document_id, text, metadata = document
-        term_frequency = Counter(document_tokens)
         score = 0.0
 
         for query_token in query_tokens:
@@ -152,7 +169,7 @@ def _bm25_retrieve(query: str, n_results: int, corpus: dict | None = None) -> li
             length_normalization = _BM25_K1 * (
                 1
                 - _BM25_B
-                + _BM25_B * len(document_tokens) / average_document_length
+                + _BM25_B * length / prepared.average_document_length
             )
             score += inverse_frequency * (
                 frequency * (_BM25_K1 + 1)
@@ -277,30 +294,27 @@ def _fuse_ranked_hits(
     )[:limit]
 
 
-def retrieve(query: str, k: int = 5) -> list[dict]:
+def retrieve(query: str, k: int = 5, *, prepared: PreparedCorpus | None = None) -> list[dict]:
     if k < 1:
         raise ValueError("k must be at least 1")
     if not query.strip():
         return []
 
-    collection_size = vector_store.count()
+    if prepared is None:
+        prepared = prepare_corpus()
+    corpus = prepared.corpus
+    collection_size = len(corpus["ids"])
     if collection_size == 0:
         return []
 
     candidate_count = min(collection_size, max(k * 8, 40))
-    corpus = _get_corpus()
-    with ThreadPoolExecutor(max_workers=2) as executor:
+    with ThreadPoolExecutor(max_workers=1) as executor:
         dense_future = executor.submit(
             _dense_retrieve,
             query,
             candidate_count,
         )
-        bm25_future = executor.submit(
-            _bm25_retrieve,
-            query,
-            candidate_count,
-            corpus,
-        )
+        bm25_results = _bm25_retrieve(query, candidate_count, prepared)
 
         dense_hits = [
             hit
@@ -309,7 +323,7 @@ def retrieve(query: str, k: int = 5) -> list[dict]:
         ]
         bm25_hits = [
             hit
-            for hit in bm25_future.result()
+            for hit in bm25_results
             if _is_valid_chunk(hit)
         ]
 

@@ -49,10 +49,10 @@ local service for embeddings.
 Place PDF files in `data/`, then run:
 
 ```powershell
-python ingestion.py
+python -m rag.ingestion
 ```
 
-Enter the PDF path when prompted. The extraction routes live in `ingestion.py`.
+Enter the PDF path when prompted. The extraction routes live in `rag/ingestion.py`.
 
 - PyMuPDF reads word coordinates and reconstructs regular numeric grids.
   A document-specific font repair runs in memory for the included FY25 PDF.
@@ -86,7 +86,7 @@ The app opens in a browser. Ask a question in the input at the bottom of the
 page. Your conversation is kept in Streamlit session state for follow-up
 questions; use **New chat** to clear it.
 
-The interface calls the shared RAG functions in `main.py`. It expands the
+The interface calls the shared RAG functions in `rag/pipeline.py`. It expands the
 question, retrieves candidates with dense and BM25 search, combines their
 rankings, expands related table chunks, reranks the results with a Sentence
 Transformers cross-encoder, and sends the selected context to Gemini.
@@ -103,43 +103,50 @@ python main.py
 ## Project structure
 
 ```text
-app.py             Streamlit chat interface and session state
-styles.css         Responsive dark-teal interface styles
-augmentation.py    Gemini-based search-query augmentation
-config.py          Gemini, local embedding, and ChromaDB configuration
-ingestion.py       PDF extraction, chunking, embedding, and storage
-retrieval.py       Dense retrieval, BM25, rank fusion, and table expansion
-reranker.py        Sentence Transformers cross-encoder reranking
-system_prompt.py   Answering and query-augmentation prompts
-main.py            Shared RAG pipeline and command-line application
-data/              Example statistical-supplement PDF
-chroma_db/         Local persistent vector database (generated)
+app.py                  Streamlit chat interface and session state
+main.py                 Command-line chat entry point
+rag/                    Backend Python package
+    __init__.py
+    pipeline.py         Shared RAG workflow and response types
+    augmentation.py     Search-query augmentation
+    retrieval.py        Dense retrieval, BM25, fusion, and table expansion
+    reranker.py         Cross-encoder reranking
+    ingestion.py        PDF extraction, chunking, embedding, and storage
+    config.py           Configuration and lazy model/database clients
+    system_prompt.py    Answering and query-augmentation prompts
+assets/
+    styles.css          Streamlit visual styles
+tests/                  Offline tests, optional live checks, and PDF audits
+data/                   Source PDFs
+chroma_db/              Generated persistent vector database
+requirements.txt        Python dependencies
+docker-compose.yaml     Local model runtime configuration
 ```
 
 The UI uses native Streamlit forms and chat-message widgets for interaction;
-custom CSS in `styles.css` provides the visual design. The Streamlit UI does
+custom CSS in `assets/styles.css` provides the visual design. The Streamlit UI does
 not replace or modify the existing command-line entry point.
 
 ## Notes
 
-- Chunk token sizes in `ingestion.py` are estimated from character counts,
+- Chunk token sizes in `rag/ingestion.py` are estimated from character counts,
   rather than measured with a model tokenizer.
-- The answer prompt requests citations. `main.py` supplies numbered
+- The answer prompt requests citations. `rag/pipeline.py` supplies numbered
   context markers and source labels derived from retrieved chunks; verify the
   cited passages in the displayed source metadata.
 
-## Ingestion tests
+## Tests
 
 Run the following commands from the project root with the virtual environment
 active. The tests use Python's built-in unittest, temporary PDF extracts from
-the included report, and a temporary ChromaDB database. They bypass the live
-configuration and use deterministic test vectors. No API key is needed.
+the included report, temporary ChromaDB stores, mocked model clients, and
+deterministic test vectors. No API key is needed.
 
 Run the complete suite, including the regression checks for table context,
 chunk sizing, document isolation and reindexing.
 
 ```powershell
-python -m unittest -v tests.test_ingestion tests.ingestion_diagnostics
+python -m unittest -v tests.test_config tests.test_ingestion tests.ingestion_diagnostics tests.test_retrieval_pipeline tests.test_augmentation tests.test_app
 ```
 
 To run only the eight original regression checks, use the following command.

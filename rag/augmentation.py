@@ -4,8 +4,8 @@ import logging
 from httpx import TransportError
 from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError
 
-from config import gemini_llm
-from system_prompt import AUGMENTATION_SYSTEM_PROMPT
+from .config import gemini_llm
+from .system_prompt import AUGMENTATION_SYSTEM_PROMPT
 
 
 logger = logging.getLogger(__name__)

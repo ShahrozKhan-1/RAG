@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from threading import Lock
 
 import chromadb
 import requests
@@ -7,21 +8,49 @@ from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 
-load_dotenv()
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(PROJECT_ROOT / ".env")
 
-CHROMA_DIR = Path(__file__).resolve().parent / "chroma_db"
+CHROMA_DIR = PROJECT_ROOT / "chroma_db"
 CHROMA_COLLECTION = "financial_pdfs"
 
 EMBEDDING_API_URL = os.getenv("EMBEDDING_API_URL")
 EMBEDDING_MODEL_NAME = os.getenv("EMBEDDING_MODEL_NAME")
 
-gemini_chat_model = ChatGoogleGenerativeAI(
-    model=os.getenv("GEMINI_MODEL"),
-    google_api_key=os.getenv("GEMINI_API_KEY"),
-)
+_gemini_chat_model = None
+_chroma_client = None
+_vector_store = None
+_gemini_lock = Lock()
+_chroma_lock = Lock()
 
-chroma_client = chromadb.PersistentClient(path=str(CHROMA_DIR))
-vector_store = chroma_client.get_or_create_collection(name=CHROMA_COLLECTION)
+
+def get_gemini_model():
+    global _gemini_chat_model
+    with _gemini_lock:
+        if _gemini_chat_model is None:
+            _gemini_chat_model = ChatGoogleGenerativeAI(
+                model=os.getenv("GEMINI_MODEL"),
+                google_api_key=os.getenv("GEMINI_API_KEY"),
+            )
+        return _gemini_chat_model
+
+
+def get_chroma_client():
+    global _chroma_client
+    with _chroma_lock:
+        if _chroma_client is None:
+            _chroma_client = chromadb.PersistentClient(path=str(CHROMA_DIR))
+        return _chroma_client
+
+
+def get_vector_store():
+    global _vector_store
+    client = get_chroma_client()
+    with _chroma_lock:
+        if _vector_store is None:
+            # Preserve existing settings and the original default for new indexes.
+            _vector_store = client.get_or_create_collection(name=CHROMA_COLLECTION)
+        return _vector_store
 
 
 def embedding(text: str) -> list[float]:
@@ -54,7 +83,7 @@ def gemini_llm(query: str, system_prompt: str | None = None) -> str:
         messages.append({"role": "system", "content": system_prompt})
     messages.append({"role": "user", "content": query})
 
-    response = gemini_chat_model.invoke(input=messages)
+    response = get_gemini_model().invoke(input=messages)
     if isinstance(response.content, str):
         return response.content
     return "".join(

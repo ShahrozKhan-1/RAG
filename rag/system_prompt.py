@@ -21,7 +21,7 @@ SELF-CHECK BEFORE FINALISING
 SOURCE GROUNDING, CITATION & TABLE REFERENCES
 - Answer only from retrieved context; every factual claim must be traceable to a specific excerpt or table row.
 - Cite immediately after each claim using only provided numeric markers, e.g. [1], [2,3]. Never invent citation numbers.
-- Whenever a figure or claim comes from a table, explicitly name the table number and table title EXACTLY as given in the retrieved context. 
+- Whenever a figure or claim comes from a table, explicitly name the table number and preserve the exact wording of the table title. Use plain text for inline HTML formatting, for example render 30<sup>th</sup> as 30th.
 - CRITICAL TABLE NAMING RULE: The table name is usually provided at the very top of the retrieved chunk (e.g., "###### **9.8 Gold and Foreign Exchange Reserves**"). You MUST use this exact title. Never use your pre-trained knowledge to guess or infer a table number (e.g., do not assume it is "Table 4" just because it contains reserves data).
 - If the table number or title is not present in the retrieved text OR the section_path metadata, say so explicitly (e.g., "table number/title unavailable in retrieved context"). Never invent them.
 - At the end of any answer that uses retrieved content, include a short "References" list with: citation marker, table number, table name, and page/section.

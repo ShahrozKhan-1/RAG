@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import file_digest, sha256
 from html import escape
+from itertools import batched
 import json
 import os
 from pathlib import Path
@@ -16,13 +17,14 @@ import chromadb
 import pymupdf
 import pymupdf4llm
 
-from config import (
+from .config import (
     CHROMA_COLLECTION,
     CHROMA_DIR,
     EMBEDDING_API_URL,
     EMBEDDING_MODEL_NAME,
     embedding,
-    vector_store,
+    get_chroma_client,
+    get_vector_store,
 )
 
 
@@ -420,6 +422,24 @@ def _headers(lines, anchors, left):
     return spans if len(set(paths)) == column_count else None
 
 
+def _row_values(line, anchors, left, step):
+    """Assign numeric words to columns and flag ambiguous or unplaced text."""
+    values = [""] * len(anchors)
+    has_unplaced_text = False
+    for word in line:
+        if word.x < left:
+            continue
+        if not VALUE.fullmatch(word.text):
+            has_unplaced_text = True
+            continue
+        pos = min(range(len(anchors)), key=lambda i: abs(anchors[i] - word.x))
+        if values[pos] or abs(anchors[pos] - word.x) > step * 0.55:
+            has_unplaced_text = True
+        else:
+            values[pos] = word.text
+    return values, has_unplaced_text
+
+
 def _table(lines, width):
     # Infer the repeated numeric grid from the body, not from a specific page
     # number, known column count or vocabulary.
@@ -489,19 +509,7 @@ def _table(lines, width):
             continue
         if re.search(r"\b(?:Sources?|Notes?)\s*[:.]", text, re.I):
             break
-        values = [""] * n
-        has_unplaced_text = False
-        for word in line:
-            if word.x < left:
-                continue
-            if not VALUE.fullmatch(word.text):
-                has_unplaced_text = True
-                continue
-            pos = min(range(n), key=lambda i: abs(anchors[i] - word.x))
-            if values[pos] or abs(anchors[pos] - word.x) > step * 0.55:
-                has_unplaced_text = True
-            else:
-                values[pos] = word.text
+        values, has_unplaced_text = _row_values(line, anchors, left, step)
         if not any(values):
             if line[-1].x < left:
                 indent = line[0].left
@@ -736,10 +744,10 @@ def embed_chunks(
 
     if texts:
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            for start in range(0, len(texts), batch_size):
+            for batch in batched(texts, batch_size):
                 futures = {
                     executor.submit(embedding, PREFIX + text): text
-                    for text in texts[start:start + batch_size]
+                    for text in batch
                 }
                 for future in as_completed(futures):
                     vector = future.result()
@@ -774,11 +782,15 @@ def save_to_chroma(
     incoming = {chunk["id"] for chunk in chunks}
     if len(incoming) != len(chunks):
         raise ValueError("Duplicate chunk IDs in ingestion batch")
-    chroma_client = chromadb.PersistentClient(path=str(path))
-    collection = chroma_client.get_or_create_collection(
-        name=CHROMA_COLLECTION,
-        metadata={"hnsw:space": "cosine"},
-    )
+    if Path(path).resolve() == CHROMA_DIR:
+        chroma_client = get_chroma_client()
+        collection = get_vector_store()
+    else:
+        chroma_client = chromadb.PersistentClient(path=str(path))
+        collection = chroma_client.get_or_create_collection(
+            name=CHROMA_COLLECTION,
+            metadata={"hnsw:space": "cosine"},
+        )
     batch_size = min(batch_size, chroma_client.get_max_batch_size())
 
     # Match legacy records by file path too, including project-relative paths.
@@ -801,8 +813,8 @@ def save_to_chroma(
         previous = collection.get(where=where, include=[])
         obsolete.update(set(previous["ids"]) - incoming)
 
-    for batch_start in range(0, len(chunks), batch_size):
-        batch = chunks[batch_start:batch_start + batch_size]
+    saved_count = 0
+    for batch in batched(chunks, batch_size):
         collection.upsert(
             ids=[chunk["id"] for chunk in batch],
             documents=[chunk["text"] for chunk in batch],
@@ -812,13 +824,13 @@ def save_to_chroma(
                 for chunk in batch
             ],
         )
-        saved_count = batch_start + len(batch)
+        saved_count += len(batch)
         print(f"Saved {saved_count}/{len(chunks)} chunks")
 
     # A failed upsert must never trigger deletion of the previous snapshot.
     stale_ids = sorted(obsolete)
-    for offset in range(0, len(stale_ids), batch_size):
-        collection.delete(ids=stale_ids[offset:offset + batch_size])
+    for batch in batched(stale_ids, batch_size):
+        collection.delete(ids=list(batch))
 
     print(
         f"Saved {len(chunks)} chunks to {Path(path).resolve()}. "
@@ -844,7 +856,7 @@ if __name__ == "__main__":
     model_identity = _local_model_identity()
     if not model_identity:
         print("Could not verify the Docker model build. Generating fresh embeddings.")
-    chunks = embed_chunks(chunks, collection=vector_store, model_identity=model_identity)
+    chunks = embed_chunks(chunks, collection=get_vector_store(), model_identity=model_identity)
 
     print("Saving to ChromaDB...")
     save_to_chroma(chunks)

@@ -1,26 +1,24 @@
 """Offline regression tests for the contract between Gemini and query augmentation."""
 
 import json
-import runpy
-import sys
 import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from system_prompt import AUGMENTATION_SYSTEM_PROMPT
-
-
-ROOT = Path(__file__).resolve().parents[1]
+from rag import augmentation
+from rag import config
+from rag import retrieval
+from rag.system_prompt import AUGMENTATION_SYSTEM_PROMPT
 
 
 class QueryAugmentation(unittest.TestCase):
     def setUp(self):
         self.llm = Mock()
-        # Importing the live config opens the persistent Chroma collection.
-        with patch.dict(sys.modules, config=SimpleNamespace(gemini_llm=self.llm)):
-            self.augment = runpy.run_path(str(ROOT / "augmentation.py"))["augment_query"]
+        replacement = patch.object(augmentation, "gemini_llm", self.llm)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+        self.augment = augmentation.augment_query
 
     def test_parses_original_lexical_and_table_queries_in_order(self):
         query = "What were gold reserves in June 2025?"
@@ -88,12 +86,10 @@ class QueryAugmentation(unittest.TestCase):
             {"type": "text", "text": query + "\nbroad mon"},
             {"type": "text", "text": "ey M2 components\nbroad money definition"},
         ])
-        with patch("chromadb.PersistentClient"), patch("dotenv.load_dotenv"), \
-                patch("langchain_google_genai.ChatGoogleGenerativeAI") as client:
+        with patch.object(config, "get_gemini_model") as client:
             client.return_value.invoke.return_value = reply
-            config = runpy.run_path(str(ROOT / "config.py"))
-        self.llm.side_effect = config["gemini_llm"]
-        self.assertEqual(self.augment(query), expected)
+            self.llm.side_effect = config.gemini_llm
+            self.assertEqual(self.augment(query), expected)
 
     def test_replayed_rewrites_retrieve_real_instead_of_nominal_exchange_rate_definition(self):
         from tests.test_ingestion import ing, report_page
@@ -109,8 +105,10 @@ class QueryAugmentation(unittest.TestCase):
             "documents": [chunk["text"] for chunk in chunks],
             "metadatas": [chunk["metadata"] for chunk in chunks],
         }
-        with patch.dict(sys.modules, config=SimpleNamespace(vector_store=corpus, embedding=None)):
-            bm25 = runpy.run_path(str(ROOT / "retrieval.py"))["_bm25_retrieve"]
+        replacement = patch.object(retrieval, "get_vector_store", return_value=corpus)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+        bm25 = retrieval._bm25_retrieve
 
         self.llm.return_value = (
             "What is REER?\nreal effective exchange rate REER trade weights\n"

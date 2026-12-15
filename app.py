@@ -1,11 +1,16 @@
 from datetime import datetime
 import logging
 from pathlib import Path
+import re
 
 import streamlit as st
 
 
 logger = logging.getLogger(__name__)
+_INLINE_FORMAT_TAG = re.compile(
+    r"</?(?:sup|sub|span|b|strong|i|em|u|small|mark)(?:\s+[^<>]*)?>",
+    re.IGNORECASE,
+)
 
 st.set_page_config(
     page_title="Financial Documents Assistant",
@@ -16,7 +21,7 @@ st.set_page_config(
 
 
 def load_styles() -> None:
-    stylesheet = Path(__file__).with_name("styles.css")
+    stylesheet = Path(__file__).resolve().parent / "assets" / "styles.css"
     st.markdown(
         f"<style>{stylesheet.read_text(encoding='utf-8')}</style>",
         unsafe_allow_html=True,
@@ -42,6 +47,7 @@ def render_sources(sources: list[str]) -> None:
     markers_by_label: dict[str, list[str]] = {}
     for source in sources:
         marker, _, label = source.partition("] ")
+        label = _INLINE_FORMAT_TAG.sub("", label)
         markers_by_label.setdefault(label, []).append(marker.removeprefix("["))
 
     with st.expander("Sources", expanded=False):
@@ -62,7 +68,7 @@ def render_message(message: dict) -> None:
             elif message.get("no_results"):
                 st.info(message["content"])
             else:
-                st.markdown(message["content"])
+                st.markdown(_INLINE_FORMAT_TAG.sub("", message["content"]))
                 render_sources(message.get("sources", []))
         else:
             st.markdown(message["content"])
@@ -104,7 +110,7 @@ def clear_chat() -> None:
 
 def answer_question(question: str, history: list[dict[str, str]]) -> dict:
     # Render the UI before importing the backend and its model dependencies.
-    from main import NoRelevantContextError, get_rag_result
+    from rag.pipeline import NoRelevantContextError, get_rag_result
 
     try:
         response = get_rag_result(question, chat_history=history)

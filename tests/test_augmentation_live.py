@@ -44,15 +44,15 @@ def has_evidence(hit, page, terms, row_pattern):
 class AugmentedEvidence(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        import main
+        from rag import pipeline as main
         cls.main = main
 
     def check_lookup(self, question, *, page, terms, answer_patterns, row=None, history=None):
         retrieve = self.main.retrieve
         evidence_by_query = {}
 
-        def record_search(query):
-            hits = retrieve(query)
+        def record_search(query, **kwargs):
+            hits = retrieve(query, **kwargs)
             evidence_by_query[query] = any(has_evidence(h, page, terms, row) for h in hits)
             return hits
 

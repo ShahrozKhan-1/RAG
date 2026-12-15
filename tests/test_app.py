@@ -23,7 +23,7 @@ class ChatUI(unittest.TestCase):
             get_rag_result=self.backend,
             NoRelevantContextError=NoRelevantContextError,
         )
-        module_patch = patch.dict(sys.modules, main=backend_module)
+        module_patch = patch.dict(sys.modules, {"rag.pipeline": backend_module})
         module_patch.start()
         self.addCleanup(module_patch.stop)
         app_path = Path(__file__).resolve().parents[1] / "app.py"
@@ -58,6 +58,18 @@ class ChatUI(unittest.TestCase):
         self.assertFalse(self.app.chat_message)
         self.submit("What is broad money?")
         self.backend.assert_called_with("What is broad money?", chat_history=[])
+
+    def test_pdf_formatting_tags_are_removed_from_headings_and_sources(self):
+        title = "Development Finance Institutions operating in Pakistan (as on 30<SUP>th</SUP> June, 2025)"
+        clean_title = title.replace("<SUP>th</SUP>", "th")
+        self.backend.return_value.answer = f"## {title}\n\nThe threshold is < 5% [1]."
+        self.backend.return_value.sources = [f"[1] report.pdf, {title}"]
+
+        self.submit("Which institutions were operating in June 2025?")
+
+        self.assertEqual(self.app.chat_message[1].markdown[1].value,
+                         f"## {clean_title}\n\nThe threshold is < 5% [1].")
+        self.assertEqual(self.app.expander[0].markdown[0].value, f"- [1] report.pdf, {clean_title}")
 
     def test_empty_results_and_backend_error_allow_another_question(self):
         self.backend.side_effect = NoRelevantContextError("No relevant passages.")
