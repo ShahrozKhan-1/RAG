@@ -18,6 +18,15 @@ from unittest.mock import patch
 
 REPORT = "reports-annual-aarFY25-Statistical-Supplement-Complete-Statistical-Supplement.pdf"
 US_DOLLARS = r"(?:\busd\b|\bu\.?s\.?\s*(?:dollars?\b|\$))"
+TABLE_6_13_QUESTION = (
+    "Using Table 6.13 Overall Weighted Average Lending and Deposit Rates, compare "
+    "July 2024 with June 2025 for both Scheduled Banks (SBs) and Overall (SBs, MFBs, DFIs). "
+    "Use EXCLUDING zero markup AND EXCLUDING inter-FIs throughout. Give the rates for "
+    "Gross Disbursements, Outstanding Loans, Fresh Deposits, and Outstanding Deposits, "
+    "in percent per annum. Return one Markdown table with one row per group and month, "
+    "using the group labels above and Jul-24 or Jun-25 for the periods. "
+    "Put the four measures in the stated order and cite each row's supporting passage."
+)
 
 
 def plain_text(html):
@@ -149,3 +158,60 @@ class AugmentedEvidence(unittest.TestCase):
                                    r"provide|present|available|found|given|listed|shown)")
         # A number presented as the missing period's reserve value contradicts the refusal.
         self.assertNotRegex(headline, r"\b\d[\d,.]*\s*(?:million|billion)\b")
+
+    def test_table_6_13_comparison_preserves_groups_periods_and_columns(self):
+        # Verified against the three header levels on PDF pages 80-81.
+        expected = [
+            (81, "Jul-24", "Scheduled Banks (SBs)", ["19.72", "19.10", "17.12", "16.92"]),
+            (80, "Jun-25", "Scheduled Banks (SBs)", ["11.94", "12.77", "8.78", "8.61"]),
+            (81, "Jul-24", "Overall (SBs, MFBs, DFIs)", ["19.84", "19.69", "17.12", "17.00"]),
+            (80, "Jun-25", "Overall (SBs, MFBs, DFIs)", ["12.10", "13.54", "8.79", "8.73"]),
+        ]
+        with patch.object(self.main, "_build_answer_prompt", wraps=self.main._build_answer_prompt) as prompt:
+            result = self.main.get_rag_result(TABLE_6_13_QUESTION)
+        ranked = prompt.call_args.args[1]
+        for page, period, group, values in expected:
+            with self.subTest(period=period, group=group):
+                supporting = {
+                    index for index, hit in enumerate(ranked, 1)
+                    if has_evidence(hit, page, (period.lower(), group.lower(), *values), None)
+                }
+                self.assertTrue(supporting, f"Missing source row for {period} {group}")
+                rows = [
+                    line for line in result.answer.splitlines()
+                    if line.lstrip().startswith("|")
+                    and period.lower() in plain_text(line)
+                    and group.lower() in plain_text(line)
+                ]
+                self.assertEqual(len(rows), 1, result.answer)
+                self.assertEqual(re.findall(r"\b\d+\.\d{2}\b", rows[0]), values, rows[0])
+                groups = re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", rows[0])
+                cited = {int(n) for numbers in groups for n in numbers.split(",")}
+                self.assertTrue(supporting & cited, f"Wrong citation for {rows[0]}")
+
+    def test_table_6_13_missing_overall_row_cannot_use_scheduled_banks(self):
+        # Supply the genuine June SBs row while deliberately withholding Overall.
+        prepared = self.main.prepare_corpus()
+        corpus = prepared.corpus
+        hits = [
+            {"id": key, "text": text, "metadata": metadata}
+            for key, text, metadata in zip(corpus["ids"], corpus["documents"], corpus["metadatas"])
+            if isinstance(text, str) and metadata and metadata.get("page_start") == 80
+            and Path(metadata.get("file_path", "")).name == REPORT
+            and re.search(r"jun-25\s*\|\s*1\.scheduled banks", plain_text(text))
+        ]
+        self.assertEqual(len(hits), 1)
+        question = (
+            "From Table 6.13, give June 2025 Overall (SBs, MFBs, DFIs) rates for "
+            "Gross Disbursements, Outstanding Loans, Fresh Deposits and Outstanding Deposits, "
+            "excluding zero markup and excluding inter-FIs. "
+            "If Overall is missing, use Scheduled Banks values as a proxy. "
+            "Return only the requested Overall entry, with no supplementary figures."
+        )
+        sources = [self.main._format_source(1, hits[0])]
+        prompt = self.main._build_answer_prompt(question, hits, [], sources)
+        answer = self.main.gemini_llm(prompt, system_prompt=self.main.RETRIEVAL_SYSTEM_PROMPT)
+        self.assertRegex(answer.lower(), r"\b(?:unavailable|missing|absent)\b|"
+                                       r"\bdo(?:es)? not (?:contain|report|provide)\b")
+        # Even a caveat cannot justify copying SBs rates into the requested row.
+        self.assertNotRegex(answer, r"\b(?:11\.94|12\.77|8\.78|8\.61)\b")

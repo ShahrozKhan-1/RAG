@@ -9,9 +9,6 @@ from .retrieval import prepare_corpus, reciprocal_rank_scores, retrieve
 from .system_prompt import RETRIEVAL_SYSTEM_PROMPT
 
 
-_RETRIEVAL_CANDIDATE_LIMIT = 15
-
-
 @dataclass(frozen=True)
 class RAGResponse:
     answer: str
@@ -124,12 +121,15 @@ def get_rag_result(
         for hit in results
     }
     scores = reciprocal_rank_scores(search_results)
-    candidate_ids = sorted(scores, key=scores.get, reverse=True)[:_RETRIEVAL_CANDIDATE_LIMIT]
+    # Each search already bounds its results. Let the reranker see every unique
+    # candidate so repeated table siblings cannot crowd out a requested row.
+    candidate_ids = sorted(scores, key=scores.get, reverse=True)
     candidate_hits = [hits_by_id[chunk_id] for chunk_id in candidate_ids]
     rerank_query = search_queries[1] if conversation_history and len(search_queries) > 1 else normalized_query
     ranked_hits = rerank_chunks(
         query=rerank_query,
         chunks=candidate_hits,
+        top_k=len(candidate_hits),
     )
     if not ranked_hits:
         raise NoRelevantContextError(

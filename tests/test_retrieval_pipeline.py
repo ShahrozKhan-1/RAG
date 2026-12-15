@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from rag import pipeline as main
 from rag import retrieval
+from rag import reranker
 
 
 class RetrievalPipeline(unittest.TestCase):
@@ -14,7 +15,7 @@ class RetrievalPipeline(unittest.TestCase):
         self.store = Mock()
         self.augment = Mock()
         self.retrieve = Mock()
-        self.rerank = Mock(side_effect=lambda query, chunks: chunks[:8])
+        self.rerank = Mock(side_effect=lambda query, chunks, top_k: chunks[:top_k])
         self.answer = Mock(return_value="Evidence [1]")
         self.store.get.return_value = {"ids": [], "documents": [], "metadatas": []}
         for target, value in [
@@ -35,8 +36,26 @@ class RetrievalPipeline(unittest.TestCase):
         ]
         main.get_rag_result("original")
         candidates = self.rerank.call_args.kwargs["chunks"]
-        self.assertEqual(len(candidates), 15)
+        self.assertEqual(len(candidates), 36)
+        self.assertIn("original passage 11", self.answer.call_args.kwargs["query"])
         self.assertEqual([h["id"] for h in candidates[:3]], ["original-0", "lexical-0", "table-0"])
+
+    def test_table_6_13_overall_row_survives_repeated_siblings(self):
+        self.augment.return_value = ["original", "lexical", "table"]
+        repeated = [{"id": f"sibling-{i}", "text": "Repeated table header"} for i in range(12)]
+        direct = [{"id": f"direct-{i}", "text": "Other direct hit"} for i in range(4)]
+        overall = {
+            "id": "june-overall",
+            "text": "Jun-25 | 4. Overall (SBs, MFBs, DFIs) 12.10 13.54 8.79 8.73",
+        }
+        self.retrieve.side_effect = lambda query, **kwargs: (
+            direct + [overall] + repeated[:7] if query == "original" else repeated
+        )
+        self.rerank.side_effect = lambda query, chunks, top_k: [overall]
+        result = main.get_rag_result("original")
+        self.assertIn(overall, self.rerank.call_args.kwargs["chunks"])
+        self.assertIn(overall["text"], self.answer.call_args.kwargs["query"])
+        self.assertEqual(result.answer, "Evidence [1]")
 
     def test_follow_up_is_reranked_with_a_standalone_query(self):
         self.augment.return_value = ["And July?", "What were gold reserves in July?"]
@@ -44,6 +63,27 @@ class RetrievalPipeline(unittest.TestCase):
         main.get_rag_result("And July?", [{"role": "user", "content": "What were June gold reserves?"}])
         self.assertEqual(self.rerank.call_args.kwargs["query"], "What were gold reserves in July?")
         self.assertIn("Current user question:\nAnd July?", self.answer.call_args.kwargs["query"])
+
+    def test_reranker_scores_table_text_and_returns_original_html(self):
+        text = (
+            '<table><thead><tr><th colspan="4">Overall &amp; DFIs</th></tr></thead>'
+            '<tbody><tr><td>Jun-25</td><td>12.10</td><td>13.54</td></tr></tbody></table>'
+            ' Threshold < 5%'
+        )
+        chunk = {"id": "overall", "text": text, "metadata": {"page_start": 80}}
+        model = Mock()
+        model.predict.return_value = [0.9]
+        with patch.object(reranker, "_get_reranker", return_value=model):
+            result = reranker.rerank_chunks("June Overall rates", [chunk])
+        query, scored_text = model.predict.call_args.args[0][0]
+        self.assertEqual(query, "June Overall rates")
+        self.assertNotIn("<table>", scored_text)
+        self.assertIn("Overall & DFIs", scored_text)
+        self.assertIn("12.10", scored_text)
+        self.assertIn("13.54", scored_text)
+        self.assertIn("Threshold < 5%", scored_text)
+        self.assertEqual(result[0]["text"], text)
+        self.assertEqual(result[0]["metadata"], chunk["metadata"])
 
     def test_table_siblings_cannot_displace_direct_hits(self):
         ids = [f"chunk-{i}" for i in range(8)]
