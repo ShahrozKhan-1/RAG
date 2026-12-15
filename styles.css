@@ -48,8 +48,7 @@ footer,
 [data-testid="stMainBlockContainer"] {
     width: min(100%, 960px);
     max-width: 960px;
-    min-height: 100dvh;
-    padding: 18px 20px 190px;
+    padding: 18px 20px 24px;
 }
 
 [data-testid="stVerticalBlock"] {
@@ -78,15 +77,6 @@ footer,
     font-size: 1rem;
 }
 
-.topbar-subtitle {
-    margin-top: 2px;
-    color: var(--muted);
-    font-size: 0.7rem;
-    font-weight: 400;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-}
-
 .welcome-screen {
     display: flex;
     min-height: min(66vh, 650px);
@@ -96,15 +86,6 @@ footer,
     padding: 4vh 8px 9vh;
     text-align: center;
     animation: message-in 420ms ease both;
-}
-
-.welcome-eyebrow {
-    margin-bottom: 15px;
-    color: #8bcac5;
-    font-size: 0.74rem;
-    font-weight: 500;
-    letter-spacing: 0.15em;
-    text-transform: uppercase;
 }
 
 .welcome-title {
@@ -136,12 +117,12 @@ footer,
     animation: message-in 280ms ease both;
 }
 
-[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) {
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
     margin-left: auto;
     background: var(--user-surface);
 }
 
-[data-testid="stChatMessage"] [data-testid="chatAvatarIcon-assistant"] {
+[data-testid="stChatMessage"] [data-testid="stChatMessageAvatarAssistant"] {
     border: 1px solid rgba(112, 215, 207, 0.3);
     border-radius: 50%;
     background: rgba(55, 144, 143, 0.28);
@@ -201,102 +182,73 @@ footer,
     font-size: 0.82rem;
 }
 
-[data-testid="stForm"] {
-    position: fixed;
-    z-index: 999;
-    top: auto !important;
-    right: auto;
-    bottom: 24px;
-    left: 50%;
-    width: min(900px, calc(100vw - 36px));
-    height: auto !important;
-    min-height: 0 !important;
-    padding: 10px 11px;
-    transform: translateX(-50%);
-    border: 1px solid rgba(151, 221, 215, 0.12) !important;
-    border-radius: 21px !important;
-    background: rgba(5, 39, 43, 0.82) !important;
-    box-shadow: 0 18px 55px rgba(0, 13, 15, 0.32);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
+[data-testid="stBottom"] > div {
+    background: #00272b;
 }
 
-[data-testid="stForm"] > [data-testid="stVerticalBlock"] {
-    height: auto !important;
-    min-height: 0 !important;
+[data-testid="stBottomBlockContainer"] {
+    max-width: 960px;
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
 }
 
-[data-testid="stForm"] [data-testid="stHorizontalBlock"] {
-    align-items: center;
-    gap: 9px;
-}
-
-.input-symbol {
-    display: flex;
-    min-height: 44px;
-    align-items: center;
-    justify-content: center;
-    color: #8eb9b6;
-    font-size: 1.15rem;
-}
-
-[data-testid="stForm"] [data-testid="stTextInput"] {
-    margin: 0;
-}
-
-[data-testid="stForm"] [data-testid="stTextInput"] label {
-    display: none;
-}
-
-[data-testid="stForm"] [data-testid="stTextInput"] > div > div {
-    min-height: 48px;
-    border: 1px solid rgba(170, 223, 219, 0.08);
-    border-radius: 15px;
+[data-testid="stChatInput"] > div {
+    border: 1px solid rgba(151, 221, 215, 0.24);
+    border-radius: 16px;
     background: var(--input-surface);
-    transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
-[data-testid="stForm"] [data-testid="stTextInput"] > div > div:focus-within {
-    border-color: rgba(112, 215, 207, 0.58);
-    box-shadow: 0 0 0 3px rgba(112, 215, 207, 0.1);
+[data-testid="stChatInput"] > div:focus-within {
+    border-color: var(--teal);
 }
 
-[data-testid="stForm"] [data-testid="stTextInput"] input {
-    min-height: 46px;
-    color: #f1f8f7;
+[data-testid="stChatInput"] textarea {
+    color: var(--ink);
     font-family: "DM Sans", "Inter", sans-serif;
-    font-size: 0.93rem;
+    font-size: 1rem;
 }
 
-[data-testid="stForm"] [data-testid="stTextInput"] input::placeholder {
-    color: #839f9d;
+[data-testid="stChatInput"] textarea::placeholder {
+    color: var(--muted);
     opacity: 1;
 }
 
-[data-testid="stForm"] [data-testid="stFormSubmitButton"] button {
-    width: 48px;
-    min-width: 48px;
-    height: 48px;
-    border: 0;
-    border-radius: 15px;
-    background: #edf8f6;
-    color: #07545a;
-    font-size: 1.35rem;
-    font-weight: 600;
-    transition: transform 160ms ease, background 160ms ease, box-shadow 160ms ease;
+[data-testid="stChatInputSubmitButton"] {
+    color: var(--teal);
 }
 
-[data-testid="stForm"] [data-testid="stFormSubmitButton"] button:hover {
-    transform: translateY(-1px);
-    background: #ffffff;
-    box-shadow: 0 5px 18px rgba(140, 226, 218, 0.18);
-}
-
-[data-testid="stForm"] [data-testid="stFormSubmitButton"] button:focus-visible,
-[data-testid="stButton"] button:focus-visible,
+[data-testid="stChatInputSubmitButton"]:focus-visible,
+.st-key-app-header button:focus-visible,
 [data-testid="stExpander"] summary:focus-visible {
     outline: 2px solid #8ce2da;
     outline-offset: 3px;
+}
+
+.st-key-app-header [data-testid="stHorizontalBlock"] {
+    flex-wrap: nowrap;
+}
+
+.st-key-app-header [data-testid="stColumn"] {
+    min-width: 0;
+}
+
+.st-key-app-header [data-testid="stColumn"]:last-child {
+    display: flex;
+    flex: 0 0 auto;
+    width: auto;
+}
+
+.st-key-app-header button {
+    white-space: nowrap;
+}
+
+[data-testid="stChatMessage"] [data-testid="stChatMessageContent"] {
+    min-width: 0;
+}
+
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
 }
 
 [data-testid="stButton"] button {
@@ -313,40 +265,6 @@ footer,
     color: #f1f8f7;
 }
 
-.typing-indicator {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    padding: 7px 0 3px;
-}
-
-.typing-indicator span {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #8eddd6;
-    animation: typing 1.1s infinite ease-in-out;
-}
-
-.typing-indicator span:nth-child(2) {
-    animation-delay: 140ms;
-}
-
-.typing-indicator span:nth-child(3) {
-    animation-delay: 280ms;
-}
-
-@keyframes typing {
-    0%, 60%, 100% {
-        opacity: 0.36;
-        transform: translateY(0);
-    }
-    30% {
-        opacity: 1;
-        transform: translateY(-4px);
-    }
-}
-
 @keyframes message-in {
     from {
         opacity: 0;
@@ -360,7 +278,7 @@ footer,
 
 @media (max-width: 640px) {
     [data-testid="stMainBlockContainer"] {
-        padding: 14px 14px 180px;
+        padding: 14px 14px 16px;
     }
 
     .welcome-screen {
@@ -378,48 +296,6 @@ footer,
         margin-top: 11px;
         padding: 13px 14px 9px;
         border-radius: 16px;
-    }
-
-    [data-testid="stForm"] {
-        bottom: max(12px, env(safe-area-inset-bottom));
-        width: calc(100vw - 20px);
-        padding: 8px;
-        border-radius: 18px !important;
-    }
-
-    [data-testid="stForm"] [data-testid="stHorizontalBlock"] {
-        gap: 5px;
-        flex-wrap: nowrap !important;
-    }
-
-    [data-testid="stForm"] [data-testid="stColumn"] {
-        min-width: 0 !important;
-    }
-
-    [data-testid="stForm"] [data-testid="stColumn"]:nth-child(1) {
-        width: 24px !important;
-        flex: 0 0 24px !important;
-    }
-
-    [data-testid="stForm"] [data-testid="stColumn"]:nth-child(2) {
-        width: auto !important;
-        flex: 1 1 0% !important;
-    }
-
-    [data-testid="stForm"] [data-testid="stColumn"]:nth-child(3) {
-        width: 44px !important;
-        flex: 0 0 44px !important;
-    }
-
-    [data-testid="stForm"] [data-testid="stTextInput"] input {
-        font-size: 0.88rem;
-    }
-
-    [data-testid="stForm"] [data-testid="stFormSubmitButton"] button {
-        width: 44px;
-        min-width: 44px;
-        height: 44px;
-        border-radius: 13px;
     }
 }
 
